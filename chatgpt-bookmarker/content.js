@@ -40,6 +40,9 @@
     /** Max preview length for bookmark text */
     const PREVIEW_MAX_LENGTH = 60;
 
+    /** Scroll offset in px to clear ChatGPT's sticky header */
+    const SCROLL_TOP_OFFSET_PX = 80;
+
     /** Current bookmarks for active conversation: Map<id, BookmarkObject> */
     let currentBookmarks = new Map();
 
@@ -60,6 +63,28 @@
 
     /** Toggle button DOM element reference */
     let toggleBtnEl = null;
+
+    /** Cache of conversation titles: Map<convId, string> */
+    let conversationTitles = new Map();
+
+    /** Cached copy of all bookmarks across conversations (for panel rendering) */
+    let allBookmarksCache = {};
+
+    /** Set of conversation IDs whose folder is collapsed in the panel (in-memory only) */
+    let collapsedConversations = new Set();
+
+    /**
+     * Check if the extension context is still valid.
+     * After a reload/update, the old content script's chrome.* APIs are invalidated.
+     * @returns {boolean}
+     */
+    const isContextValid = () => {
+        try {
+            return !!chrome.runtime?.id;
+        } catch {
+            return false;
+        }
+    };
 
     // =============================================================
     // 2. UTILITY HELPERS
@@ -110,7 +135,7 @@
      * @returns {string|null}
      */
     const getConversationId = () => {
-        const match = window.location.pathname.match(/\/(?:c|g|chat)\/([a-f0-9-]+)/i);
+        const match = window.location.pathname.match(/\/(?:c|g|chat|gpt|gpts)\/([a-f0-9-]+)/i);
         return match?.[1] || '_default';
     };
 
@@ -156,20 +181,96 @@
         );
     };
 
+    /**
+     * Get a human-readable title for the current conversation.
+     * Tries to extract from ChatGPT's sidebar nav; falls back to truncated ID.
+     * @param {string} [convId] - Conversation ID (defaults to current)
+     * @returns {string}
+     */
+    const getConversationTitle = (convId) => {
+        const id = convId || currentConversationId;
+
+        // Return cached title if available
+        if (conversationTitles.has(id)) return conversationTitles.get(id);
+
+        if (id === currentConversationId) {
+            // Priority 1: h1 heading inside the main chat view (most reliable)
+            const h1 = document.querySelector('main h1');
+            if (h1) {
+                const h1Text = h1.textContent?.trim();
+                if (h1Text && h1Text.length > 0) {
+                    conversationTitles.set(id, h1Text);
+                    return h1Text;
+                }
+            }
+
+            // Priority 2: Sidebar active conversation nav link
+            try {
+                const navLink = document.querySelector(
+                    `nav a[href*="${id}"]`
+                );
+                if (navLink) {
+                    const navText = navLink.textContent?.trim();
+                    if (navText && navText.length > 0) {
+                        conversationTitles.set(id, navText);
+                        return navText;
+                    }
+                }
+            } catch {
+                // Defensive: malformed id in selector
+            }
+        }
+
+        // Fallback
+        if (id === '_default') return 'New Chat';
+        return 'Untitled Chat';
+    };
+
     // =============================================================
     // 3. STORAGE LAYER
     // =============================================================
 
     /**
+     * Migrate a single conversation entry from old format (array) to new format ({ title, items }).
+     * @param {string} convId
+     * @param {*} entry - The stored entry (array or object)
+     * @returns {{ title: string, items: Array, migrated: boolean }}
+     */
+    const migrateEntry = (convId, entry) => {
+        if (Array.isArray(entry)) {
+            return { title: getConversationTitle(convId), customTitle: null, items: entry, migrated: true };
+        }
+        if (entry && Array.isArray(entry.items)) {
+            return {
+                title: entry.title || getConversationTitle(convId),
+                customTitle: entry.customTitle || null,
+                items: entry.items,
+                migrated: false,
+            };
+        }
+        return { title: getConversationTitle(convId), customTitle: null, items: [], migrated: false };
+    };
+
+    /**
      * Load bookmarks for the current conversation from chrome.storage.local.
+     * Handles migration from old array format to new { title, items } format.
      * @returns {Promise<Map<string, object>>}
      */
     const loadBookmarks = async () => {
+        if (!isContextValid()) return currentBookmarks;
         try {
             const result = await chrome.storage.local.get(STORAGE_KEY);
             const allBookmarks = result[STORAGE_KEY] || {};
-            const convBookmarks = allBookmarks[currentConversationId] || [];
-            currentBookmarks = new Map(convBookmarks.map((b) => [b.id, b]));
+
+            // Migrate if needed
+            const entry = allBookmarks[currentConversationId];
+            const { title, customTitle, items, migrated } = migrateEntry(currentConversationId, entry);
+            currentBookmarks = new Map(items.map((b) => [b.id, b]));
+
+            if (migrated) {
+                allBookmarks[currentConversationId] = { title, customTitle, items };
+                await chrome.storage.local.set({ [STORAGE_KEY]: allBookmarks });
+            }
         } catch (err) {
             console.error('[ChatGPT Bookmarker] Load error:', err);
             currentBookmarks = new Map();
@@ -179,13 +280,19 @@
 
     /**
      * Save current conversation's bookmarks to chrome.storage.local.
-     * Merges into the global bookmarks object to preserve other conversations.
+     * Uses new { title, items } format.
      */
     const saveBookmarks = async () => {
+        if (!isContextValid()) return;
         try {
             const result = await chrome.storage.local.get(STORAGE_KEY);
             const allBookmarks = result[STORAGE_KEY] || {};
-            allBookmarks[currentConversationId] = Array.from(currentBookmarks.values());
+            const existing = allBookmarks[currentConversationId];
+            allBookmarks[currentConversationId] = {
+                title: existing?.title || getConversationTitle(currentConversationId),
+                customTitle: existing?.customTitle || null,
+                items: Array.from(currentBookmarks.values()),
+            };
             await chrome.storage.local.set({ [STORAGE_KEY]: allBookmarks });
         } catch (err) {
             console.error('[ChatGPT Bookmarker] Save error:', err);
@@ -204,6 +311,7 @@
         currentBookmarks.set(id, {
             id,
             preview,
+            customTitle: null,
             timestamp: Date.now(),
         });
         await saveBookmarks();
@@ -217,6 +325,67 @@
     const removeBookmark = async (id) => {
         currentBookmarks.delete(id);
         await saveBookmarks();
+    };
+
+    /**
+     * Rename a bookmark (set customTitle).
+     * @param {string} id
+     * @param {string} newTitle - Empty string clears customTitle
+     */
+    const renameBookmark = async (id, newTitle) => {
+        const bookmark = currentBookmarks.get(id);
+        if (!bookmark) return;
+        bookmark.customTitle = newTitle?.trim() || null;
+        await saveBookmarks();
+    };
+
+    /**
+     * Rename a conversation folder (set customTitle on folder object).
+     * @param {string} convId - Conversation ID
+     * @param {string} newTitle - Empty string clears customTitle
+     */
+    const renameFolderTitle = async (convId, newTitle) => {
+        if (!isContextValid()) return;
+        try {
+            const result = await chrome.storage.local.get(STORAGE_KEY);
+            const all = result[STORAGE_KEY] || {};
+            const entry = all[convId];
+            if (!entry) return;
+            entry.customTitle = newTitle?.trim() || null;
+            await chrome.storage.local.set({ [STORAGE_KEY]: all });
+        } catch (err) {
+            console.error('[ChatGPT Bookmarker] Folder rename error:', err);
+        }
+    };
+
+    /**
+     * Load ALL bookmarks across all conversations from storage.
+     * Handles migration from old array format.
+     * @returns {Promise<object>} - { [convId]: { title, items } }
+     */
+    const loadAllBookmarks = async () => {
+        if (!isContextValid()) return allBookmarksCache;
+        try {
+            const result = await chrome.storage.local.get(STORAGE_KEY);
+            const raw = result[STORAGE_KEY] || {};
+            let needsWrite = false;
+
+            for (const convId of Object.keys(raw)) {
+                const { title, customTitle, items, migrated } = migrateEntry(convId, raw[convId]);
+                raw[convId] = { title, customTitle, items };
+                if (migrated) needsWrite = true;
+            }
+
+            if (needsWrite) {
+                await chrome.storage.local.set({ [STORAGE_KEY]: raw });
+            }
+
+            allBookmarksCache = raw;
+        } catch (err) {
+            console.error('[ChatGPT Bookmarker] Load all error:', err);
+            allBookmarksCache = {};
+        }
+        return allBookmarksCache;
     };
 
     // =============================================================
@@ -401,7 +570,6 @@
       <div class="cgb-panel-list" id="cgb-list"></div>
       <div class="cgb-panel-footer">
         <span id="cgb-footer-text">ChatGPT Bookmarker</span>
-        <button class="cgb-panel-footer-btn" id="cgb-export-btn" title="Export bookmarks as JSON">📥 Export</button>
       </div>
     `;
 
@@ -429,9 +597,6 @@
             renderPanelList(e.target.value.trim().toLowerCase());
         });
 
-        // Export
-        document.getElementById('cgb-export-btn')?.addEventListener('click', exportBookmarks);
-
         // Render initial list
         renderPanelList();
     };
@@ -451,84 +616,272 @@
     };
 
     /**
-     * Render the bookmark list inside the panel.
+     * Render the bookmark list inside the panel with collapsible folder-style grouping.
+     * Current conversation expanded by default, others collapsed.
      * @param {string} [filter=''] - Optional search filter
      */
-    const renderPanelList = (filter = '') => {
+    const renderPanelList = async (filter = '') => {
         const listEl = document.getElementById('cgb-list');
         const countEl = document.getElementById('cgb-count');
         if (!listEl) return;
 
-        // Get current search filter if not provided
         if (!filter) {
             const searchEl = document.getElementById('cgb-search');
             filter = searchEl?.value?.trim().toLowerCase() || '';
         }
 
-        // Filter bookmarks
-        let bookmarks = Array.from(currentBookmarks.values());
-        if (filter) {
-            bookmarks = bookmarks.filter((b) =>
-                b.preview.toLowerCase().includes(filter)
-            );
+        await loadAllBookmarks();
+
+        // Count total + build ordered conv list
+        let totalCount = 0;
+        const convIds = Object.keys(allBookmarksCache);
+        for (const convId of convIds) {
+            totalCount += (allBookmarksCache[convId]?.items || []).length;
+        }
+        if (countEl) countEl.textContent = totalCount;
+
+        convIds.sort((a, b) => {
+            if (a === currentConversationId) return -1;
+            if (b === currentConversationId) return 1;
+            return (allBookmarksCache[a]?.title || '').localeCompare(allBookmarksCache[b]?.title || '');
+        });
+
+        // Filter + group
+        const grouped = {};
+        let matchCount = 0;
+        for (const convId of convIds) {
+            const entry = allBookmarksCache[convId];
+            let items = entry?.items || [];
+            if (filter) {
+                items = items.filter((b) => {
+                    const ct = (b.customTitle || '').toLowerCase();
+                    const pv = (b.preview || '').toLowerCase();
+                    return ct.includes(filter) || pv.includes(filter);
+                });
+            }
+            if (items.length > 0) {
+                items.sort((a, b) => b.timestamp - a.timestamp);
+                const folderTitle = entry?.title || getConversationTitle(convId);
+                const folderCustomTitle = entry?.customTitle || null;
+                grouped[convId] = { title: folderTitle, customTitle: folderCustomTitle, items };
+                matchCount += items.length;
+            }
         }
 
-        // Sort by timestamp (newest first)
-        bookmarks.sort((a, b) => b.timestamp - a.timestamp);
-
-        // Update count
-        if (countEl) countEl.textContent = currentBookmarks.size;
-
-        // Empty state
-        if (bookmarks.length === 0) {
+        if (matchCount === 0) {
             listEl.innerHTML = `
-        <div class="cgb-panel-empty">
-          <span class="cgb-panel-empty-icon">📑</span>
-          <span>${filter ? 'No bookmarks match your search' : 'No bookmarks yet'}</span>
-          <span style="font-size: 11px; opacity: 0.7;">Click ☆ on any message to bookmark it</span>
-        </div>
-      `;
+            <div class="cgb-panel-empty">
+              <span class="cgb-panel-empty-icon">📑</span>
+              <span>${filter ? 'No bookmarks match your search' : 'No bookmarks yet'}</span>
+              <span style="font-size: 11px; opacity: 0.7;">Click ☆ on any message to bookmark it</span>
+            </div>`;
             return;
         }
 
-        // Build list
-        listEl.innerHTML = '';
-        for (const bookmark of bookmarks) {
-            const item = document.createElement('div');
-            item.className = 'cgb-bookmark-item';
-            item.setAttribute('role', 'button');
-            item.setAttribute('tabindex', '0');
-            item.setAttribute('aria-label', `Scroll to: ${bookmark.preview}`);
+        const fragment = document.createDocumentFragment();
 
-            item.innerHTML = `
-        <div class="cgb-bookmark-content">
-          <div class="cgb-bookmark-preview">${escapeHtml(bookmark.preview)}</div>
-          <div class="cgb-bookmark-time">${formatTime(bookmark.timestamp)}</div>
-        </div>
-        <button class="cgb-bookmark-delete" title="Remove bookmark" aria-label="Remove bookmark">✕</button>
-      `;
+        for (const convId of Object.keys(grouped)) {
+            const { title, customTitle: folderCustomTitle, items } = grouped[convId];
+            const isCurrent = convId === currentConversationId;
+            const folderDisplayTitle = folderCustomTitle || title;
 
-            // Click to scroll
-            item.addEventListener('click', (e) => {
-                if (e.target.closest('.cgb-bookmark-delete')) return;
-                scrollToMessage(bookmark.id);
+            // Non-current convs start collapsed if not yet toggled
+            if (!isCurrent && !collapsedConversations.has(convId) && !collapsedConversations._initialized?.has(convId)) {
+                collapsedConversations.add(convId);
+            }
+            const collapsed = collapsedConversations.has(convId);
+
+            const groupEl = document.createElement('div');
+            groupEl.className = 'cgb-conv-group';
+
+            // --- Folder header ---
+            const headerEl = document.createElement('div');
+            headerEl.className = `cgb-conv-header${isCurrent ? ' cgb-conv-current' : ''}`;
+            headerEl.setAttribute('role', 'button');
+            headerEl.setAttribute('tabindex', '0');
+            headerEl.innerHTML = `
+              <span class="cgb-conv-header-left">
+                <span class="cgb-conv-chevron">${collapsed ? '▸' : '▾'}</span>
+                <span class="cgb-conv-folder-icon">📁</span>
+                <span class="cgb-conv-header-title">${escapeHtml(folderDisplayTitle)}${isCurrent ? ' <span class="cgb-conv-badge">current</span>' : ''}</span>
+              </span>
+              <span class="cgb-conv-header-right">
+                <button class="cgb-folder-edit-btn" title="Rename folder" aria-label="Rename folder">✏️</button>
+                <span class="cgb-conv-header-count">${items.length}</span>
+              </span>`;
+
+            // --- Folder rename handler ---
+            const folderEditBtn = headerEl.querySelector('.cgb-folder-edit-btn');
+            folderEditBtn?.addEventListener('click', (e) => {
+                e.stopPropagation();
+                const titleEl = headerEl.querySelector('.cgb-conv-header-title');
+                if (!titleEl) return;
+
+                const input = document.createElement('input');
+                input.type = 'text';
+                input.className = 'cgb-folder-rename-input';
+                input.value = folderCustomTitle || title;
+                input.setAttribute('aria-label', 'Rename folder');
+
+                titleEl.style.display = 'none';
+                folderEditBtn.style.display = 'none';
+                headerEl.querySelector('.cgb-conv-header-left').appendChild(input);
+                input.focus();
+                input.select();
+
+                const finishFolderRename = async (save) => {
+                    if (save) {
+                        const newName = input.value.trim();
+                        if (newName && newName !== title) {
+                            await renameFolderTitle(convId, newName);
+                        } else {
+                            await renameFolderTitle(convId, '');
+                        }
+                    }
+                    renderPanelList();
+                };
+
+                input.addEventListener('keydown', (ev) => {
+                    ev.stopPropagation();
+                    if (ev.key === 'Enter') { ev.preventDefault(); finishFolderRename(true); }
+                    if (ev.key === 'Escape') { ev.preventDefault(); finishFolderRename(false); }
+                });
+                input.addEventListener('blur', () => finishFolderRename(true));
+                input.addEventListener('click', (ev) => ev.stopPropagation());
             });
 
-            // Keyboard support
-            item.addEventListener('keydown', (e) => {
-                if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault();
-                    scrollToMessage(bookmark.id);
+            // --- Items container ---
+            const itemsContainer = document.createElement('div');
+            itemsContainer.className = 'cgb-conv-items';
+            if (collapsed) itemsContainer.style.display = 'none';
+
+            // Build items only if expanded (lazy render for perf)
+            if (!collapsed) {
+                for (const bookmark of items) {
+                    itemsContainer.appendChild(createBookmarkItem(bookmark, convId, isCurrent));
+                }
+            }
+
+            // O(1) toggle — no full re-render
+            headerEl.addEventListener('click', () => {
+                const isNowCollapsed = collapsedConversations.has(convId);
+                if (isNowCollapsed) {
+                    collapsedConversations.delete(convId);
+                    itemsContainer.style.display = '';
+                    headerEl.querySelector('.cgb-conv-chevron').textContent = '▾';
+                    if (itemsContainer.children.length === 0) {
+                        for (const bookmark of items) {
+                            itemsContainer.appendChild(createBookmarkItem(bookmark, convId, isCurrent));
+                        }
+                    }
+                } else {
+                    collapsedConversations.add(convId);
+                    itemsContainer.style.display = 'none';
+                    headerEl.querySelector('.cgb-conv-chevron').textContent = '▸';
                 }
             });
 
-            // Delete button
-            const deleteBtn = item.querySelector('.cgb-bookmark-delete');
-            deleteBtn?.addEventListener('click', async (e) => {
-                e.stopPropagation();
-                await removeBookmark(bookmark.id);
+            headerEl.addEventListener('keydown', (e) => {
+                if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); headerEl.click(); }
+            });
 
-                // Reset the star button on the message
+            groupEl.appendChild(headerEl);
+            groupEl.appendChild(itemsContainer);
+            fragment.appendChild(groupEl);
+        }
+
+        listEl.innerHTML = '';
+        listEl.appendChild(fragment);
+    };
+
+    /**
+     * Create a single bookmark item DOM element with rename + delete support.
+     * @param {object} bookmark
+     * @param {string} convId
+     * @param {boolean} isCurrent
+     * @returns {HTMLElement}
+     */
+    const createBookmarkItem = (bookmark, convId, isCurrent) => {
+        const displayTitle = bookmark.customTitle || bookmark.preview;
+
+        const item = document.createElement('div');
+        item.className = 'cgb-bookmark-item';
+        item.setAttribute('role', 'button');
+        item.setAttribute('tabindex', '0');
+        item.setAttribute('aria-label', `Scroll to: ${displayTitle}`);
+
+        item.innerHTML = `
+          <div class="cgb-bookmark-content">
+            <div class="cgb-bookmark-title-row">
+              <span class="cgb-bookmark-preview">${escapeHtml(displayTitle)}</span>
+              ${isCurrent ? '<button class="cgb-bookmark-edit-btn" title="Rename bookmark" aria-label="Rename bookmark">✏️</button>' : ''}
+            </div>
+            <div class="cgb-bookmark-time">${formatTime(bookmark.timestamp)}</div>
+          </div>
+          <button class="cgb-bookmark-delete" title="Remove bookmark" aria-label="Remove bookmark">✕</button>`;
+
+        // Click to scroll
+        item.addEventListener('click', (e) => {
+            if (e.target.closest('.cgb-bookmark-delete') ||
+                e.target.closest('.cgb-bookmark-edit-btn') ||
+                e.target.closest('.cgb-bookmark-rename-input')) return;
+            if (isCurrent) scrollToMessage(bookmark.id);
+        });
+
+        item.addEventListener('keydown', (e) => {
+            if (e.target.closest('.cgb-bookmark-rename-input')) return;
+            if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                if (isCurrent) scrollToMessage(bookmark.id);
+            }
+        });
+
+        // Rename handler
+        const editBtn = item.querySelector('.cgb-bookmark-edit-btn');
+        editBtn?.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const previewEl = item.querySelector('.cgb-bookmark-preview');
+            const titleRow = item.querySelector('.cgb-bookmark-title-row');
+            if (!previewEl || !titleRow) return;
+
+            const input = document.createElement('input');
+            input.type = 'text';
+            input.className = 'cgb-bookmark-rename-input';
+            input.value = bookmark.customTitle || bookmark.preview;
+            input.setAttribute('aria-label', 'Rename bookmark');
+
+            previewEl.style.display = 'none';
+            editBtn.style.display = 'none';
+            titleRow.insertBefore(input, previewEl);
+            input.focus();
+            input.select();
+
+            const finishRename = async (save) => {
+                if (save) {
+                    const newTitle = input.value.trim();
+                    if (newTitle && newTitle !== bookmark.preview) {
+                        await renameBookmark(bookmark.id, newTitle);
+                    } else {
+                        await renameBookmark(bookmark.id, '');
+                    }
+                }
+                renderPanelList();
+            };
+
+            input.addEventListener('keydown', (ev) => {
+                if (ev.key === 'Enter') { ev.preventDefault(); finishRename(true); }
+                if (ev.key === 'Escape') { ev.preventDefault(); finishRename(false); }
+            });
+            input.addEventListener('blur', () => finishRename(true));
+        });
+
+        // Delete handler
+        const deleteBtn = item.querySelector('.cgb-bookmark-delete');
+        deleteBtn?.addEventListener('click', async (e) => {
+            e.stopPropagation();
+
+            if (isCurrent) {
+                await removeBookmark(bookmark.id);
                 const messageEl = findMessageById(bookmark.id);
                 if (messageEl) {
                     const starBtn = messageEl.querySelector('.cgb-bookmark-btn');
@@ -538,12 +891,25 @@
                         starBtn.title = 'Bookmark this message';
                     }
                 }
+            } else {
+                // Cross-conversation delete (new schema)
+                try {
+                    const result = await chrome.storage.local.get(STORAGE_KEY);
+                    const all = result[STORAGE_KEY] || {};
+                    const entry = all[convId];
+                    if (entry?.items) {
+                        entry.items = entry.items.filter((b) => b.id !== bookmark.id);
+                        if (entry.items.length === 0) delete all[convId];
+                        await chrome.storage.local.set({ [STORAGE_KEY]: all });
+                    }
+                } catch (err) {
+                    console.error('[ChatGPT Bookmarker] Cross-conv delete error:', err);
+                }
+            }
+            renderPanelList();
+        });
 
-                renderPanelList();
-            });
-
-            listEl.appendChild(item);
-        }
+        return item;
     };
 
     /**
@@ -557,35 +923,31 @@
         return div.innerHTML;
     };
 
-    /**
-     * Export all bookmarks (all conversations) as a JSON file download.
-     */
-    const exportBookmarks = async () => {
-        try {
-            const result = await chrome.storage.local.get(STORAGE_KEY);
-            const allBookmarks = result[STORAGE_KEY] || {};
-            const blob = new Blob([JSON.stringify(allBookmarks, null, 2)], {
-                type: 'application/json',
-            });
-            const url = URL.createObjectURL(blob);
-            const a = document.createElement('a');
-            a.href = url;
-            a.download = `chatgpt-bookmarks-${new Date().toISOString().slice(0, 10)}.json`;
-            document.body.appendChild(a);
-            a.click();
-            a.remove();
-            URL.revokeObjectURL(url);
-        } catch (err) {
-            console.error('[ChatGPT Bookmarker] Export error:', err);
-        }
-    };
 
-    // =============================================================
-    // 7. SCROLL & HIGHLIGHT
-    // =============================================================
+
+    /**
+     * Find the first scrollable ancestor of an element.
+     * ChatGPT's scroll container is NOT <main> — it's a nested div with overflow-y.
+     * @param {HTMLElement} el
+     * @returns {HTMLElement}
+     */
+    const findScrollParent = (el) => {
+        let node = el.parentElement;
+        while (node && node !== document.body && node !== document.documentElement) {
+            const { overflowY } = getComputedStyle(node);
+            if (overflowY === 'auto' || overflowY === 'scroll') {
+                // Verify it actually scrolls (has scrollable content)
+                if (node.scrollHeight > node.clientHeight) return node;
+            }
+            node = node.parentElement;
+        }
+        return document.documentElement;
+    };
 
     /**
      * Scroll to a bookmarked message and briefly highlight it.
+     * Uses findScrollParent + getBoundingClientRect for precise top-alignment
+     * that accounts for ChatGPT's sticky header.
      * @param {string} id - The message ID
      */
     const scrollToMessage = (id) => {
@@ -595,16 +957,28 @@
             return;
         }
 
-        // Smooth scroll into view
-        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        const scrollContainer = findScrollParent(el);
+        const isDocScroll = scrollContainer === document.documentElement;
 
-        // Add highlight animation
-        el.classList.add('cgb-highlight');
-        el.addEventListener(
-            'animationend',
-            () => el.classList.remove('cgb-highlight'),
-            { once: true }
-        );
+        const rect = el.getBoundingClientRect();
+        const currentScroll = isDocScroll ? window.scrollY : scrollContainer.scrollTop;
+        const containerRect = isDocScroll ? { top: 0 } : scrollContainer.getBoundingClientRect();
+        const targetScroll = currentScroll + (rect.top - containerRect.top) - SCROLL_TOP_OFFSET_PX;
+
+        const scrollTarget = isDocScroll ? window : scrollContainer;
+        scrollTarget.scrollTo({ top: Math.max(0, targetScroll), behavior: 'smooth' });
+
+        // Highlight after scroll settles
+        setTimeout(() => {
+            el.classList.remove('cgb-highlight');
+            void el.offsetWidth; // Force reflow to restart animation
+            el.classList.add('cgb-highlight');
+            el.addEventListener(
+                'animationend',
+                () => el.classList.remove('cgb-highlight'),
+                { once: true }
+            );
+        }, 400);
     };
 
     // =============================================================
@@ -654,6 +1028,17 @@
 
         // Update conversation ID
         currentConversationId = getConversationId();
+
+        // Clear title cache so fresh title is fetched for this conversation
+        conversationTitles.delete(currentConversationId);
+
+        // Update folder collapsed state: expand current, collapse others
+        collapsedConversations.delete(currentConversationId);
+        for (const key of Object.keys(allBookmarksCache)) {
+            if (key !== currentConversationId) {
+                collapsedConversations.add(key);
+            }
+        }
 
         // Clean up injected attributes from old conversation
         document.querySelectorAll(`[${INJECTED_ATTR}]`).forEach((el) => {

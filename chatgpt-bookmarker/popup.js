@@ -3,7 +3,6 @@
  *
  * Controls the extension popup UI:
  *   - Displays total bookmark count across all conversations
- *   - Export all bookmarks as JSON file
  *   - Clear all bookmarks with confirmation
  */
 (() => {
@@ -13,14 +12,16 @@
 
     /**
      * Count total bookmarks across all conversations.
+     * Supports both old format (arrays) and new format ({ title, items }).
      * @param {object} allBookmarks - The full bookmarks object
      * @returns {number}
      */
     const countTotal = (allBookmarks) => {
-        return Object.values(allBookmarks).reduce(
-            (sum, arr) => sum + (Array.isArray(arr) ? arr.length : 0),
-            0
-        );
+        return Object.values(allBookmarks).reduce((sum, entry) => {
+            if (Array.isArray(entry)) return sum + entry.length;
+            if (entry?.items && Array.isArray(entry.items)) return sum + entry.items.length;
+            return sum;
+        }, 0);
     };
 
     /**
@@ -35,36 +36,6 @@
         } catch (err) {
             console.error('[ChatGPT Bookmarker] Popup load error:', err);
             document.getElementById('total-count').textContent = '—';
-        }
-    };
-
-    /**
-     * Export all bookmarks as a JSON file download.
-     */
-    const exportAll = async () => {
-        try {
-            const result = await chrome.storage.local.get(STORAGE_KEY);
-            const allBookmarks = result[STORAGE_KEY] || {};
-
-            if (countTotal(allBookmarks) === 0) {
-                alert('No bookmarks to export.');
-                return;
-            }
-
-            const blob = new Blob([JSON.stringify(allBookmarks, null, 2)], {
-                type: 'application/json',
-            });
-            const url = URL.createObjectURL(blob);
-            const a = document.createElement('a');
-            a.href = url;
-            a.download = `chatgpt-bookmarks-${new Date().toISOString().slice(0, 10)}.json`;
-            document.body.appendChild(a);
-            a.click();
-            a.remove();
-            URL.revokeObjectURL(url);
-        } catch (err) {
-            console.error('[ChatGPT Bookmarker] Export error:', err);
-            alert('Failed to export bookmarks.');
         }
     };
 
@@ -87,7 +58,6 @@
     };
 
     // --- Event Listeners ---
-    document.getElementById('export-btn')?.addEventListener('click', exportAll);
     document.getElementById('clear-btn')?.addEventListener('click', clearAll);
 
     // --- Init ---

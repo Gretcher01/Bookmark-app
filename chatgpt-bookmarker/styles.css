@@ -120,10 +120,21 @@ html.dark {
 
 /* Star pop animation on bookmark */
 @keyframes cgb-star-pop {
-  0%   { transform: scale(1); }
-  40%  { transform: scale(1.4); }
-  70%  { transform: scale(0.9); }
-  100% { transform: scale(1); }
+  0% {
+    transform: scale(1);
+  }
+
+  40% {
+    transform: scale(1.4);
+  }
+
+  70% {
+    transform: scale(0.9);
+  }
+
+  100% {
+    transform: scale(1);
+  }
 }
 
 .cgb-bookmark-btn.cgb-just-bookmarked {
@@ -388,7 +399,7 @@ html.dark {
 }
 
 /* Hide toggle when panel is open */
-.cgb-panel-open ~ .cgb-toggle-btn,
+.cgb-panel-open~.cgb-toggle-btn,
 .cgb-toggle-btn.cgb-toggle-hidden {
   opacity: 0;
   pointer-events: none;
@@ -398,9 +409,17 @@ html.dark {
    8. Highlight Animation (Scroll-to)
    --------------------------------------------------------- */
 @keyframes cgb-highlight-flash {
-  0%   { background-color: transparent; }
-  20%  { background-color: var(--cgb-highlight-bg); }
-  100% { background-color: transparent; }
+  0% {
+    background-color: transparent;
+  }
+
+  20% {
+    background-color: var(--cgb-highlight-bg);
+  }
+
+  100% {
+    background-color: transparent;
+  }
 }
 
 .cgb-highlight {
@@ -414,32 +433,12 @@ html.dark {
 .cgb-panel-footer {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: center;
   padding: 10px 16px;
   border-top: 1px solid var(--cgb-item-border);
   flex-shrink: 0;
   font-size: 11px;
   color: var(--cgb-text-secondary);
-}
-
-.cgb-panel-footer-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 4px 10px;
-  border: 1px solid var(--cgb-item-border);
-  border-radius: 6px;
-  background: transparent;
-  color: var(--cgb-text-secondary);
-  font-size: 11px;
-  font-family: var(--cgb-font);
-  cursor: pointer;
-  transition: background 0.15s ease, color 0.15s ease;
-}
-
-.cgb-panel-footer-btn:hover {
-  background: var(--cgb-item-hover-bg);
-  color: var(--cgb-text);
 }
 
 /* ---------------------------------------------------------
@@ -464,4 +463,200 @@ html.dark {
 [data-message-id],
 [data-cgb-id] {
   position: relative;
+}
+
+/* ---------------------------------------------------------
+   11. Conversation Group Folders
+   --------------------------------------------------------- */
+.cgb-conv-group {
+  margin-bottom: 4px;
+}
+
+.cgb-conv-group:first-child {
+  margin-top: 4px;
+}
+
+.cgb-conv-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 12px 4px;
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--cgb-text-secondary);
+  user-select: none;
+  cursor: pointer;
+  border-radius: var(--cgb-radius-sm);
+  transition: background 0.15s ease;
+}
+
+.cgb-conv-header:hover {
+  background: var(--cgb-item-hover-bg);
+}
+
+.cgb-conv-header.cgb-conv-current {
+  color: var(--cgb-primary);
+}
+
+.cgb-conv-header-left {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.cgb-conv-chevron {
+  flex-shrink: 0;
+  width: 14px;
+  font-size: 10px;
+  text-align: center;
+  transition: transform 0.15s ease;
+}
+
+.cgb-conv-folder-icon {
+  flex-shrink: 0;
+  font-size: 12px;
+}
+
+.cgb-conv-header-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cgb-conv-badge {
+  font-size: 9px;
+  font-weight: 500;
+  text-transform: lowercase;
+  background: var(--cgb-primary);
+  color: #fff;
+  padding: 1px 6px;
+  border-radius: 8px;
+  letter-spacing: 0;
+  flex-shrink: 0;
+}
+
+.cgb-conv-header-count {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--cgb-text-secondary);
+  flex-shrink: 0;
+}
+
+.cgb-conv-items {
+  padding-left: 4px;
+}
+
+.cgb-conv-header-right {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.cgb-folder-edit-btn {
+  flex-shrink: 0;
+  width: 22px;
+  height: 22px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  background: transparent;
+  font-size: 11px;
+  cursor: pointer;
+  border-radius: 4px;
+  opacity: 0;
+  transition: opacity 0.15s ease, background 0.15s ease;
+  padding: 0;
+}
+
+.cgb-conv-header:hover .cgb-folder-edit-btn {
+  opacity: 0.7;
+}
+
+.cgb-folder-edit-btn:hover {
+  opacity: 1 !important;
+  background: var(--cgb-highlight-bg);
+}
+
+.cgb-folder-rename-input {
+  flex: 1;
+  min-width: 0;
+  padding: 3px 8px;
+  border: 1px solid var(--cgb-primary);
+  border-radius: 6px;
+  background: var(--cgb-search-bg);
+  color: var(--cgb-text);
+  font-size: 11px;
+  font-weight: 600;
+  font-family: var(--cgb-font);
+  outline: none;
+  box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.2);
+  box-sizing: border-box;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+/* ---------------------------------------------------------
+   12. Bookmark Title Row & Rename UI
+   --------------------------------------------------------- */
+.cgb-bookmark-title-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.cgb-bookmark-title-row .cgb-bookmark-preview {
+  flex: 1;
+  min-width: 0;
+}
+
+.cgb-bookmark-edit-btn {
+  flex-shrink: 0;
+  width: 22px;
+  height: 22px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  background: transparent;
+  font-size: 12px;
+  cursor: pointer;
+  border-radius: 4px;
+  opacity: 0;
+  transition: opacity 0.15s ease, background 0.15s ease;
+  padding: 0;
+}
+
+.cgb-bookmark-item:hover .cgb-bookmark-edit-btn {
+  opacity: 0.7;
+}
+
+.cgb-bookmark-edit-btn:hover {
+  opacity: 1 !important;
+  background: var(--cgb-highlight-bg);
+}
+
+.cgb-bookmark-rename-input {
+  flex: 1;
+  min-width: 0;
+  padding: 4px 8px;
+  border: 1px solid var(--cgb-primary);
+  border-radius: 6px;
+  background: var(--cgb-search-bg);
+  color: var(--cgb-text);
+  font-size: 13px;
+  font-family: var(--cgb-font);
+  outline: none;
+  box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.2);
+  box-sizing: border-box;
 }
